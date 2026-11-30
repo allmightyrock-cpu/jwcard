@@ -5274,7 +5274,8 @@ window.pickCode = async function(code) {
       if (!_subParts.length && _territory.name) _subParts.push(_territory.name);
       const unitAddr = _subParts.join(' · ');
       const taskId = `${_territoryId}_${_activeUnitIdx}`;
-      const rvRef = doc(db, 'publisherRevisits', _pubName, 'items', taskId);
+      // 최상위 문서에 저장(docId=이름__taskId) — 하위 컬렉션을 피해 각 회중 보안규칙(최상위만 허용)에서도 동작
+      const rvRef = doc(db, 'publisherRevisits', `${_pubName}__${taskId}`);
       // 이미 있으면 기존 firstMarkedAt/visitCount 보존, 없으면 새로 생성
       const rvSnap = await getDoc(rvRef);
       if (rvSnap.exists()) {
@@ -5377,7 +5378,7 @@ function _startRevisitListener(name) {
   const lbl = document.getElementById('revisit-name-label');
   if (lbl) lbl.textContent = name + '님';
   try {
-    const col = collection(db, 'publisherRevisits', name, 'items');
+    const col = query(collection(db, 'publisherRevisits'), where('owner', '==', name));
     _revisitUnsub = onSnapshot(col, (snap) => {
       const items = [];
       snap.forEach(d => {
@@ -5465,7 +5466,7 @@ window.addRevisitVisit = async function(taskId) {
   if (_previewBlock()) return;
   if (!_revisitName || !db) return;
   try {
-    const ref = doc(db, 'publisherRevisits', _revisitName, 'items', taskId);
+    const ref = doc(db, 'publisherRevisits', taskId);
     const snap = await getDoc(ref);
     const cur = snap.exists() ? (snap.data().visitCount || 1) : 1;
     await updateDoc(ref, { visitCount: cur + 1, lastVisitedAt: serverTimestamp() });
@@ -5482,7 +5483,7 @@ window.endRevisit = async function(taskId) {
     const it = _revisitItems.find(x => x.id === taskId) || {};
     const batch = writeBatch(db);
     // ① 내 재방문 목록에서 종료
-    batch.update(doc(db, 'publisherRevisits', _revisitName, 'items', taskId), {
+    batch.update(doc(db, 'publisherRevisits', taskId), {
       status: 'ended',
       endedAt: serverTimestamp(),
       endedBy: _revisitName,
