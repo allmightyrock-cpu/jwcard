@@ -2251,6 +2251,8 @@ if (window.APP_CONFIG && window.APP_CONFIG.naverClientId) {
               <button class="assign-confirm-btn" id="ld-today-confirm-btn" disabled onclick="confirmTodayAssign()">전도인을 선택하세요</button>
               <button class="assign-unassign-btn" id="ld-today-change-btn" style="display:none" onclick="changeTodayAssign()">🔄 배정 변경</button>
             </div>
+            <!-- 선택된 전도인 (각 이름 ✕로 한 명씩 제외) -->
+            <div id="ld-today-selected" style="display:none;margin:2px 0 8px;padding:9px 11px;background:#F8FAFC;border:1px solid #E2E8F0;border-radius:9px"></div>
             <!-- 동반짝 편성 미리보기 (3명 이상=2팀+ 선택 시 노출, 이름 둘 탭으로 짝 조정) -->
             <div id="ld-team-preview" style="display:none;margin:2px 0 8px;padding:9px 11px;background:#F0F9FF;border:1px solid #BAE6FD;border-radius:9px"></div>
             <div class="pub-chip-list" id="ld-today-pub-chips" style="max-height:48vh;overflow-y:auto"></div>
@@ -6966,8 +6968,33 @@ function _updateTodayConfirmBtn() {
       : `${_todaySelectedPubs[0]} 외 ${n - 1}명`;
     btn.textContent = `✅ ${label} 배정 확정 (${n}명)`;
   }
+  _renderSelectedRow();
   _renderTeamPreview();
 }
+// ── 선택된 전도인 줄 — 각 이름 ✕로 한 명씩 제외(인원수 무관, 선택 1명 이상이면 항상 표시) ──
+function _renderSelectedRow() {
+  const box = document.getElementById('ld-today-selected');
+  if (!box) return;
+  const n = _todaySelectedPubs.length;
+  if (!n) { box.style.display = 'none'; box.innerHTML = ''; return; }
+  const esc = s => String(s).replace(/'/g, "\\'");
+  let html = `<div style="font-size:11px;font-weight:700;color:#1B3A6B;margin-bottom:6px">선택됨 <span style="background:#1B3A6B;color:#fff;border-radius:8px;padding:1px 6px">${n}명</span><span style="font-weight:400;color:#94A3B8;margin-left:6px">✕를 누르면 제외됩니다</span></div>`;
+  html += `<div style="display:flex;gap:6px;flex-wrap:wrap">` + _todaySelectedPubs.map(nm =>
+    `<span style="display:inline-flex;align-items:center;gap:5px;border:1.5px solid #1B3A6B;background:#1B3A6B;color:#fff;border-radius:20px;padding:4px 6px 4px 11px;font-size:12.5px;font-weight:600">${nm}<button onclick="removeTodayPub('${esc(nm)}')" aria-label="${nm} 제외" style="border:none;background:rgba(255,255,255,0.25);color:#fff;width:18px;height:18px;border-radius:50%;font-size:12px;line-height:1;cursor:pointer;font-family:inherit;display:inline-flex;align-items:center;justify-content:center;padding:0">✕</button></span>`
+  ).join('') + `</div>`;
+  box.innerHTML = html;
+  box.style.display = 'block';
+}
+// 한 명만 제외 (로컬 선택에서 빼고 칩/팀/확정버튼 갱신 — 저장은 '배정 확정' 눌러야 반영)
+window.removeTodayPub = function(name) {
+  if (!_todaySelectedPubs.includes(name)) return;
+  _todaySelectedPubs = _todaySelectedPubs.filter(n => n !== name);
+  if (_teamSwapPick === name) _teamSwapPick = null;
+  document.querySelectorAll('#ld-today-pub-chips .pub-chip').forEach(el => {
+    el.classList.toggle('selected', _todaySelectedPubs.includes(el.dataset.name));
+  });
+  _updateTodayConfirmBtn();
+};
 
 // ── 동반짝 편성 미리보기 + 짝 조정(이름 둘을 탭하면 자리 교환) ──
 let _teamSwapPick = null;
@@ -6978,11 +7005,11 @@ function _renderTeamPreview() {
   if (_todaySelectedPubs.length < 3) { box.style.display = 'none'; _teamSwapPick = null; return; }
   const teams = _makeTeams(_todaySelectedPubs);
   const esc = s => String(s).replace(/'/g, "\\'");
-  let html = `<div style="font-size:11px;font-weight:700;color:#0369A1;margin-bottom:7px">🤝 동반짝 편성 <span style="background:#0369A1;color:#fff;border-radius:8px;padding:1px 6px;margin-left:2px">${teams.length}팀</span><span style="font-weight:400;color:#64748B;margin-left:6px">이름 둘을 탭하면 짝이 바뀝니다</span></div>`;
+  let html = `<div style="font-size:11px;font-weight:700;color:#0369A1;margin-bottom:7px">🤝 동반짝 편성 <span style="background:#0369A1;color:#fff;border-radius:8px;padding:1px 6px;margin-left:2px">${teams.length}팀</span><span style="font-weight:400;color:#64748B;margin-left:6px">이름 둘을 탭하면 짝이 바뀝니다 · ✕ 제외</span></div>`;
   html += teams.map((g, gi) => {
     const chips = g.map(nm => {
       const on = _teamSwapPick === nm;
-      return `<button onclick="_teamPick('${esc(nm)}')" style="border:1.5px solid ${on?'#0369A1':'#BAE6FD'};background:${on?'#0369A1':'#fff'};color:${on?'#fff':'#0F172A'};border-radius:20px;padding:5px 12px;font-size:12.5px;font-weight:600;font-family:inherit;cursor:pointer">${nm}</button>`;
+      return `<span style="display:inline-flex;align-items:center;gap:4px;border:1.5px solid ${on?'#0369A1':'#BAE6FD'};background:${on?'#0369A1':'#fff'};color:${on?'#fff':'#0F172A'};border-radius:20px;padding:4px 6px 4px 12px;font-size:12.5px;font-weight:600"><button onclick="_teamPick('${esc(nm)}')" style="border:none;background:transparent;color:inherit;font-size:12.5px;font-weight:600;font-family:inherit;cursor:pointer;padding:0">${nm}</button><button onclick="event.stopPropagation();removeTodayPub('${esc(nm)}')" aria-label="${nm} 제외" style="border:none;background:${on?'rgba(255,255,255,0.3)':'#E0F2FE'};color:${on?'#fff':'#0369A1'};width:17px;height:17px;border-radius:50%;font-size:11px;line-height:1;cursor:pointer;font-family:inherit;display:inline-flex;align-items:center;justify-content:center;padding:0">✕</button></span>`;
     }).join(' ');
     return `<div style="display:flex;align-items:center;gap:8px;margin:4px 0"><span style="font-size:11px;font-weight:700;color:#0369A1;min-width:30px">팀 ${gi+1}</span><div style="display:flex;gap:6px;flex-wrap:wrap">${chips}</div></div>`;
   }).join('');
