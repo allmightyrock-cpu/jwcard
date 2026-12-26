@@ -4,6 +4,7 @@ var _adminMapReady = false;
 var _adminMarkers = []; // [{marker, cycle}]
 var _adminInfoWindow = null;
 var _activeCycleFilter = null; // null=전체, 숫자=해당 회차만
+var _lastLegendSig = null;     // 범례 마지막 렌더 서명(깜빡임 방지: 동일하면 재렌더 생략)
 
 // ── 회차별 색상 팔레트 (8색 순환, 색상환 균등 배치) ─────────────────────────
 var _CYCLE_PALETTE = [
@@ -190,9 +191,19 @@ function _updateCycleLegend(territories) {
     cycleSet[c] = true;
   });
   var cycles = Object.keys(cycleSet).map(Number).sort(function(a,b){return a-b;});
-  if (!cycles.length) { el.style.display = 'none'; return; }
+  if (!cycles.length) {
+    // 전달된 목록이 '일시적으로' 비었을 뿐 실제 구역 데이터는 있으면(재렌더 경쟁 순간)
+    // 범례를 지우지 않는다 → 깜빡임 방지. 진짜로 데이터가 없을 때만 숨긴다.
+    if ((window._territories || []).length) return;
+    el.style.display = 'none';
+    _lastLegendSig = null;
+    return;
+  }
 
   var allActive = (_activeCycleFilter === null);
+  // 이미 같은 내용(회차 구성·활성 필터)이 떠 있으면 다시 그리지 않는다(innerHTML 교체 깜빡임 제거)
+  var _sig = cycles.join(',') + '|' + String(_activeCycleFilter);
+  if (el.style.display === 'flex' && _sig === _lastLegendSig) return;
 
   // 전체 버튼
   var allBtn = '<span id="map-cycle-all-btn" onclick="_setCycleFilter(null)" '
@@ -224,6 +235,7 @@ function _updateCycleLegend(territories) {
     + '<span style="color:#D1D5DB;margin:0 1px;align-self:stretch;display:flex;align-items:center">|</span>'
     + chips;
   el.style.display = 'flex';
+  _lastLegendSig = _sig;
 }
 
 // ── 회차 필터 적용 (마커 show/hide) ─────────────────────────────────────────
