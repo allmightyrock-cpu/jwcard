@@ -1,4 +1,5 @@
 // ══ 구역지도 ══
+window.__JWCARD_BUILD = '3.20'; // 이 파일(지도 로직) 빌드 버전 — 관리자 화면 하단에 표시(수정 적용 확인용)
 var _adminMap = null;
 var _adminMapReady = false;
 var _adminMarkers = []; // [{marker, cycle}]

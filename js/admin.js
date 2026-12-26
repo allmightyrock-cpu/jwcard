@@ -329,6 +329,36 @@ function enterAdmin() {
   // 기본 탭이 봉사일정이므로 진입 시 초기화 (전체관리자만 — 권한 제한 시 _applyRoleUI에서 territory로 전환됨)
   const perm = window._adminPermission || '관리자';
   if (perm === '관리자' || perm === '봉사감독자' || perm === '디자이너') initScheduleTab();
+  try { showRunningVersion(); } catch(e) {}
+}
+
+// ── 현재 작동 중인 버전 표시 (사이드바 하단) ──
+// 로드된 코드(map-admin.js)에 새긴 빌드값과 서버 최신(version.json)을 비교해
+// "지금 어떤 버전이 도는지" + "새 버전 대기 여부"를 보여준다.
+async function showRunningVersion() {
+  var logoutBtn = document.querySelector('.btn-logout');
+  if (!logoutBtn || !logoutBtn.parentNode) return;
+  var el = document.getElementById('app-version-info');
+  if (!el) {
+    el = document.createElement('div');
+    el.id = 'app-version-info';
+    el.style.cssText = 'font-size:10px;color:rgba(255,255,255,0.45);margin-bottom:8px;line-height:1.5';
+    logoutBtn.parentNode.insertBefore(el, logoutBtn);
+  }
+  var running = (window.__JWCARD_BUILD || '').trim();   // 실제 로드된 지도 코드 버전
+  var latest = '';
+  try {
+    var r = await fetch('/version.json?cb=' + Date.now(), { cache: 'no-store' });
+    if (r.ok) { latest = ((await r.json()).v || '').trim(); }
+  } catch (e) {}
+  if (!running) running = latest;
+  if (!running) { el.textContent = ''; return; }
+  if (latest && latest !== running) {
+    el.innerHTML = '버전 v' + running
+      + ' <span style="color:#FCD34D">· 새 버전 v' + latest + ' 있음 — 앱을 닫았다 여세요</span>';
+  } else {
+    el.textContent = '버전 v' + running;
+  }
 }
 
 // ── 권한에 따른 UI 제한 적용 ──
@@ -336,7 +366,8 @@ function _applyRoleUI() {
   const perm = window._adminPermission || '관리자';
   const isFullAdmin = (perm === '관리자');
   const canSeePub   = (perm === '관리자' || perm === '봉사감독자');
-  // 전도인관리: 관리자·봉사감독자 접근 / 설정: 관리자만 접근
+  const canSettings = (perm === '관리자' || perm === '봉사감독자');  // 설정: 관리자·봉사감독자 접근(보기·수정)
+  // 전도인관리: 관리자·봉사감독자 접근 / 설정: 관리자·봉사감독자 접근
   const navPub = document.getElementById('nav-publisher');
   const navSet = document.getElementById('nav-settings');
 
@@ -352,7 +383,7 @@ function _applyRoleUI() {
     return;
   }
   if (navPub) navPub.style.display = canSeePub ? '' : 'none';
-  if (navSet) navSet.style.display = isFullAdmin ? '' : 'none';
+  if (navSet) navSet.style.display = canSettings ? '' : 'none';
   // 구역지도·방문내역·메모관리: 관리자·봉사감독자만 접근 (S-13은 구역의종도 접근 가능)
   const isTerrOnly = (perm === '구역의종');
   ['nav-map','nav-visit','nav-memo'].forEach(id => {
@@ -1151,6 +1182,18 @@ function _extractAptKey(name) {
   return cleaned || name.trim();
 }
 
+// ── 회차제한 도달(사용대기) 판정 — 회차제한 N = N회차 이상(>=) 비활성 ──
+function _isOverCycleLimit(t) { return !!t && ((t.cycle || 1) >= (window._cycleLimit || 6)); }
+// 배분 추가 시 회차제한 도달이면 막고 안내(true 반환=차단)
+function _guardOverLimitAdd(id) {
+  const t = _schedAllTerr.find(x => x.id === id);
+  if (t && _isOverCycleLimit(t)) {
+    alert(`${t.no}번 "${t.name}"은(는) ${t.cycle || 1}회차로 회차제한(${window._cycleLimit || 6}회차)에 도달한 '사용대기' 구역입니다.\n다음 순환(전체 회차 리셋) 전까지는 배분할 수 없습니다.`);
+    return true;
+  }
+  return false;
+}
+
 // ── 되돌리기 버튼 상태 ──
 function _setUndoBtn(enabled) {
   const btn = document.getElementById('sched-undo-btn');
@@ -1386,6 +1429,7 @@ function _calcAutoDist() {
   // 미할당 풀: 완료 제외, 제외 카테고리 제외, 개인구역 제외, 이미 배분된 것 제외
   const pool = _schedAllTerr.filter(t => {
     if (allocatedSet.has(t.id)) return false;
+    if (_isOverCycleLimit(t)) return false;     // 회차제한 초과(사용대기) 제외
     if (t.completionStatus === 'complete') return false;
     if (_ADP_EXCLUDE_CATS.has(t.category || '')) return false;
     if (t.personalAssignee) return false;
@@ -1714,6 +1758,7 @@ function renderSchedGallery() {
   const filtered = _schedAllTerr.filter(t => {
     // 타 요일에 이미 배분된 카드는 제외 (현재 요일 카드는 ✓ 표시로 유지)
     if (otherAllocated.has(t.id)) return false;
+    if (!existing.has(t.id) && _isOverCycleLimit(t)) return false; // 회차제한 초과(미배정) 제외
     if (!existing.has(t.id) && t.pendingCompleteDay) return false; // 오늘 완료(대기) 제외
     if (_schedGalCatFilter && (t.category||'') !== _schedGalCatFilter) return false;
     // 완료 구역: 현재 요일 배분된 카드는 유지, 나머지는 필터 적용
@@ -1842,8 +1887,11 @@ function renderSchedGallery() {
 window.toggleSchedTerrGallery = async function(id) {
   if (!_schedData[_schedDay]) _schedData[_schedDay] = [];
   const idx = _schedData[_schedDay].indexOf(id);
-  if (idx >= 0) _schedData[_schedDay].splice(idx, 1);
-  else          _schedData[_schedDay].push(id);
+  if (idx >= 0) { _schedData[_schedDay].splice(idx, 1); }
+  else {
+    if (_guardOverLimitAdd(id)) return;   // 회차제한 초과 차단
+    _schedData[_schedDay].push(id);
+  }
   await _saveSchedDay();
   renderSchedTerrChips();
   renderSchedGallery();
@@ -1873,6 +1921,7 @@ function renderUnallocatedList() {
   const catColor = _buildCatColorMap();
   const filtered = _schedAllTerr.filter(t => {
     if (allAllocated.has(t.id)) return false;   // 어떤 요일에든 배분된 카드 제외
+    if (_isOverCycleLimit(t)) return false;     // 회차제한 초과(사용대기) 제외
     if (_schedStatusFilter === 'incomplete' && t.completionStatus === 'complete') return false;
     if (_schedCatFilter && (t.category||'') !== _schedCatFilter) return false;
     if (monthCutoff > 0) {
@@ -1994,6 +2043,7 @@ window.searchSchedTerr = function() {
 window.addSchedTerr = async function(id) {
   if (!_schedData[_schedDay]) _schedData[_schedDay] = [];
   if (_schedData[_schedDay].includes(id)) return;
+  if (_guardOverLimitAdd(id)) return;   // 회차제한 초과 차단
   _schedData[_schedDay].push(id);
   await _saveSchedDay();
   renderSchedTerrChips();
@@ -2040,6 +2090,8 @@ const _CAL_CAT_COLOR = {
   '각지':          {bg:'#F3E8FF',cl:'#7C3AED'},
   '형제동반필수 구역': {bg:'#FEE2E2',cl:'#991B1B'},
   '형제동반필수':      {bg:'#FEE2E2',cl:'#991B1B'},
+  '동행필수 구역': {bg:'#FEE2E2',cl:'#991B1B'},
+  '동행필수':      {bg:'#FEE2E2',cl:'#991B1B'},
   '인터폰':        {bg:'#FFE4E6',cl:'#BE123C'},
   '편지 구역':     {bg:'#FEF9C3',cl:'#A16207'},
   '편지구역':      {bg:'#FEF9C3',cl:'#A16207'},
@@ -2779,8 +2831,9 @@ window.confirmForceReturn = async function() {
   } catch(e) { alert('회수 중 오류: ' + e.message); }
 };
 
-// ── 비배정(임의 사용) 관리 기능 제거됨 (과도기 임시 기능 폐지) ──
-// 앞으로 임의 사용 카드 배정은 없음.
+// ── 비배정(임의 사용) 관리 기능 제거됨 ──
+// 과도기(구↔신 시스템 병행)용 임시 기능이라 폐지. 앞으로 임의 사용 카드 배정은 없음.
+// (배정 구역의 자동 회수는 2단계에서 별도 구현 예정)
 
 // ── 장기 미반납 패널 ──
 let _overdueSelected = new Set();
@@ -3656,6 +3709,21 @@ async function _finalizeStalePending() {
   return true;
 }
 
+// 순회방문 등으로 기한부 비활성(active:false + holdUntil)된 구역을, holdUntil 시각이 지나면 자동 재활성화.
+// 영구 비활성(holdUntil 없음)은 건드리지 않는다. lazy — 관리자 로드 시 실행.
+async function _reactivateExpiredHolds() {
+  const now = Date.now();
+  const due = (window._territories || []).filter(t => {
+    if (t.active !== false || !t.holdUntil) return false;
+    const m = new Date(t.holdUntil).getTime();
+    return !isNaN(m) && now >= m;
+  });
+  if (!due.length) return false;
+  await Promise.all(due.map(t => updateDoc(doc(db, 'territories', t.id), { active: true, holdUntil: deleteField() })));
+  due.forEach(t => { t.active = true; delete t.holdUntil; });
+  return true;
+}
+
 async function loadTerritories() {
   // 1) 데이터 조회 — 컬렉션 전체 로드.
   //    ※ orderBy('lastAssignedDate')는 그 필드가 없는 문서(=배정일 삭제된 '미배정' 구역)를 조용히
@@ -3671,6 +3739,8 @@ async function loadTerritories() {
     if (w) w.innerHTML = '<div class="loading" style="color:#EF4444">데이터를 불러오는 중 오류가 발생했습니다.</div>';
     return;
   }
+  // 1.5) 순회방문 등 기한부 비활성 구역 — 날짜 지나면 자동 재활성화
+  try { await _reactivateExpiredHolds(); } catch(e) { console.warn('순회방문 자동 재활성화 실패:', e); }
   // 2) 밀린 완료 확정 (실패해도 목록에는 영향 없음)
   try {
     if (await _finalizeStalePending()) {
@@ -3678,6 +3748,8 @@ async function loadTerritories() {
       window._territories = snapR.docs.map(d => ({ id: d.id, ...d.data() }));
     }
   } catch(e) { console.warn('완료 확정 처리 오류', e); }
+  // 2.6) 묶인 배정 자동 정리 — 배정일 자정 지나도 미보고로 전도인이 묶인 카드 해제 (스마트)
+  try { await _sweepStaleAssignments(); } catch(e) { console.warn('묶인 배정 자동 정리 오류', e); }
   // 3) 렌더 — 각각 독립 격리. 특히 지도 마커 실패가 구역 목록을 깨지 않도록 분리.
   try { renderTerritoryTable(); } catch(e) { console.error('구역 목록 렌더 오류', e); }
   try { updateTerritoryStats(); } catch(e) { console.warn('통계 갱신 오류', e); }
@@ -3745,7 +3817,7 @@ function renderTerritoryDashboard() {
   const maxCount = Math.max(...Object.values(cycleCounts));
   const sortedCycles = Object.entries(cycleCounts).sort((a, b) => b[0] - a[0]);
 
-  // ② 방문율: 설정 기간 내 완료한 고유 구역 수 / 전체. 기간 미설정 시 최근 6개월 기본.
+  // ② 방문율: 설정 기간 내 완료한 고유 구역 수 / 전체 구역. 기간 미설정 시 최근 6개월 기본.
   const _statFrom = window._statFrom || '';
   const _statTo   = window._statTo   || '';
   const _toMs   = _statTo   ? new Date(_statTo   + 'T23:59:59').getTime() : Date.now();
@@ -3753,6 +3825,7 @@ function renderTerritoryDashboard() {
   const _isDefaultRange = !_statFrom && !_statTo;
   const _inRange = ms => !isNaN(ms) && ms >= _fromMs && ms <= _toMs;
   const _msOf = v => v == null ? NaN : (v.toMillis ? v.toMillis() : v.toDate ? v.toDate().getTime() : new Date(v).getTime());
+  // 구역 1개가 기간 내 1회라도 완료됐으면 1로 카운트(완료 '고유 구역 수' 기준)
   const _completedInRange = (t) => {
     let hit = false;
     (t.cycleHistory || []).forEach(h => { if (h.completedAt && _inRange(_msOf(h.completedAt))) hit = true; });
@@ -3915,6 +3988,7 @@ window.filterByCycle = function(cycle) {
 // 그룹 통계 라벨 클릭 → 해당 구역유형(카테고리) 탭으로 목록 필터
 window.filterByGroup = function(cat) {
   window._currentCategory = (cat === '미분류') ? '전체' : cat;
+  // 카테고리 탭 active 동기화 (탭 텍스트의 "(개수)" 제거 후 비교)
   document.querySelectorAll('#cat-tabs .terr-type-tab, #cat-tabs .cat-tab').forEach(tab => {
     const txt = (tab.textContent || '').replace(/\s*\(\d+\)\s*$/, '').trim();
     tab.classList.toggle('active', txt === window._currentCategory);
@@ -4039,6 +4113,45 @@ function _pendingIncList() {
     const la = _incLastVisit(a), lb = _incLastVisit(b);
     return (la ? la.ms : 0) - (lb ? lb.ms : 0);   // 오래된 것부터
   });
+}
+// ── 묶인 배정 자동 정리(스마트) — 배정일 자정이 지나도 완료·미완료 보고가 없어
+//    전도인이 카드에 묶여 있으면 다른 날 다른 카드에 배정될 수 없다. 이를 자동 해제한다.
+//    · 방문기록 없음 → 미배정(풀 복귀)  · 기록+'여기까지' → 미완료(이어서)  · 기록+여기까지없음 → 배정만 해제(미완료 처리요청 목록 노출)
+//    ※ 오늘 배정/재배정됐거나 오늘 방문기록이 있는 '작업 중' 카드는 건드리지 않는다.
+async function _sweepStaleAssignments() {
+  const today = _incKstToday();
+  const tsDay = v => { const m = _incTsMs(v); return m ? _incKstDayOf(m) : ''; };
+  const targets = (window._territories || []).filter(t => {
+    if (!t || t.active === false) return false;
+    if (!(t.assignedPublishers && t.assignedPublishers.length)) return false;
+    if (t.pendingCompleteDay === today) return false;
+    let asgDay = tsDay(t.lastAssignedDate);
+    if (!asgDay) { const ah = (t.assignHistory || []).slice(-1)[0]; if (ah && ah.assignedAt) asgDay = ah.assignedAt; }
+    if (!asgDay || asgDay >= today) return false;
+    const lv = _incLastVisit(t);
+    if (lv && lv.day >= today) return false;   // 오늘 방문 = 작업 중
+    return true;
+  });
+  if (!targets.length) return false;
+  for (const t of targets) {
+    const lv = _incLastVisit(t);
+    const hasRec = !!lv;
+    const ss = t.sectionStatus || {};
+    const hasHere = Object.keys(ss).some(k => ss[k] && ss[k].status === 'partial' && typeof ss[k].hereAt === 'number');
+    let patch;
+    if (!hasRec)      patch = { assignedPublishers: [], status: '미배정' };
+    else if (hasHere) patch = { assignedPublishers: [], status: '미완료', completionStatus: 'incomplete',
+                                incompleteAt: serverTimestamp(), incompleteBy: lv.by || '', incompleteNote: '배정일 자정 경과 자동 정리(미보고)' };
+    else              patch = { assignedPublishers: [], status: '미완료' };
+    try {
+      await updateDoc(doc(db, 'territories', t.id), patch);
+      t.assignedPublishers = [];
+      if (patch.status) t.status = patch.status;
+      if (patch.completionStatus) t.completionStatus = patch.completionStatus;
+    } catch(e) { console.warn('묶인 배정 정리 실패:', t.no, e); }
+  }
+  console.log('묶인 배정 자동 정리:', targets.length, '건');
+  return true;
 }
 // 뱃지 갱신 — 패널을 펼치지 않아도 건수가 보이도록
 window.refreshPendingIncBadge = function() {
@@ -4223,7 +4336,7 @@ window.filterCompletionStatus = function(status, el) {
   window.renderTerritoryTable();
 };
 
-// 상태 드롭다운 필터 (active/inactive/진행중/완료/미배정/사용중)
+// 상태 드롭다운 필터 (active/inactive/진행중/완료/미배정)
 window.setTerrStatusFilter = function(val) {
   window._currentStatusFilter = val || 'all';
   window.renderTerritoryTable();
@@ -4286,12 +4399,14 @@ function _fmtDT(ts) {
   const h=d.getHours(), ampm=h<12?'오전':'오후', h12=h===0?12:h>12?h-12:h;
   return `${yy}-${mm}-${dd} ${ampm} ${h12}시`;
 }
-// 날짜만 반환 (YYYY-MM-DD) — Timestamp 또는 문자열 모두 처리
+// 날짜만 반환 (YYYY-MM-DD) — Timestamp·Date객체·문자열 모두 처리(로컬/KST 기준)
 function _toDateStr(v) {
   if (!v) return '—';
-  if (typeof v === 'string') return v.slice(0, 10);
-  if (v.toDate) return v.toDate().toISOString().slice(0, 10);
-  return String(v).slice(0, 10);
+  if (typeof v === 'string') return v.slice(0, 10);          // 이미 YYYY-MM-DD 문자열
+  const d = v.toDate ? v.toDate() : (v instanceof Date ? v : new Date(v));
+  if (isNaN(d.getTime())) return '—';
+  const yy = d.getFullYear(), mm = String(d.getMonth()+1).padStart(2,'0'), dd = String(d.getDate()).padStart(2,'0');
+  return `${yy}-${mm}-${dd}`;
 }
 
 // ── 뷰 전환 ──
@@ -4314,6 +4429,18 @@ function _terrLastDoneDate(t) {
 }
 function _terrLastDoneMs(t) { const d = _terrLastDoneDate(t); return d ? d.getTime() : 0; }
 
+// 진행률(%) — 구 시스템 기준과 동일: 방문 기록이 있는 세대 ÷ 전체 세대.
+// 저장값(completionRate)은 회수/완료 때 0으로 초기화돼 신뢰 불가 → visitMap에서 실시간 계산.
+function _terrProgressPct(t) {
+  if (!t) return 0;
+  const total = (t.units && t.units.length) || t.totalUnits || 0;
+  if (!total) return 0;
+  const vm = t.visitMap || {};
+  let done = 0;
+  for (const k in vm) { if (vm[k] && vm[k].code) done++; }
+  return Math.round(done / total * 100);
+}
+
 // ── 미니 카드 그리드 뷰 렌더 ──
 function _renderTerrCardsNew(list, now) {
   const vMode = window._visitMode || '호별';
@@ -4321,8 +4448,9 @@ function _renderTerrCardsNew(list, now) {
     const isInactive = t.active === false;
     const cycle = t.cycle || 1;
     const cc = Math.min(cycle, 6);
-    const numCls = isInactive ? 'nc-inactive' : `nc-${cc}`;
-    const pct = t.completionRate || 0;
+    const isCycleMax = !isInactive && _isOverCycleLimit(t);
+    const numCls = (isInactive || isCycleMax) ? 'nc-inactive' : `nc-${cc}`;
+    const pct = _terrProgressPct(t);
     const _dd = _terrLastDoneDate(t);
     const dtStr = _dd ? _fmtDT(_dd) : '방문내역없음';
     const lastH = (t.cycleHistory || []).slice(-1)[0];
@@ -4331,17 +4459,19 @@ function _renderTerrCardsNew(list, now) {
     let badgeHtml = '';
     if (isInactive) {
       badgeHtml = `<div class="tc-mini-badge b-off">비활성</div>`;
+    } else if (isCycleMax) {
+      badgeHtml = `<div class="tc-mini-badge b-wait">🔚 사용대기</div>`;
     } else if (t.pendingCompleteDay) {
       badgeHtml = `<div class="tc-mini-badge b-done" title="오늘 완료 — 자정에 확정">✅ 오늘완료(대기)</div>`;
     } else if (t.completionStatus === 'complete') {
       badgeHtml = `<div class="tc-mini-badge b-done">완료신청</div>`;
     } else if (t.completionStatus === 'incomplete') {
-      badgeHtml = `<div class="tc-mini-badge b-inc">미완료</div>`;
+      badgeHtml = `<div class="tc-mini-badge b-inc">${pct > 0 ? `미완료 · ${pct}%` : '미완료'}</div>`;
     } else if (pct > 0) {
       badgeHtml = `<div class="tc-mini-badge b-pct">${pct}% 완료</div>`;
     }
 
-    return `<div class="tc-mini" onclick="openTerritoryCard('${t.id}')">
+    return `<div class="tc-mini ${isCycleMax?'tc-cyclemax':''}" onclick="openTerritoryCard('${t.id}')">
   <div class="tc-mini-hd"><div class="tl-num ${numCls}" style="width:30px;height:30px;font-size:12px">${t.no}</div></div>
   <div class="tc-mini-body">
     <div class="tc-mini-type">${cycle}회차 ${vm}</div>
@@ -4362,44 +4492,76 @@ function _renderTerrListNew(list, now) {
     const isOld = !_dd || (now - _dd.getTime()) > 180*24*60*60*1000;
     const cycle = t.cycle || 1;
     const cc = Math.min(cycle, 6);
-    const numCls = isInactive ? 'nc-inactive' : `nc-${cc}`;
-    const rowCls = isInactive ? 'tl-inactive' : (isOld ? 'tl-old' : '');
-    const pct = t.completionRate || 0;
-    const dtStr = _dd ? _fmtDT(_dd) : '방문내역없음';
+    // 회차제한 도달 → 회색처리(다음 순환까지 사용 대기). 예) 제한 7 → 7회차부터 회색.
+    const isCycleMax = !isInactive && _isOverCycleLimit(t);
+    const numCls = (isInactive || isCycleMax) ? 'nc-inactive' : `nc-${cc}`;
+    const rowCls = isInactive ? 'tl-inactive' : (isCycleMax ? 'tl-cyclemax' : (isOld ? 'tl-old' : ''));
+    const pct = _terrProgressPct(t);
+    const dateStr = _dd ? _toDateStr(_dd) : '기록없음';
     const cat = t.category || '';
+
+    // 구역유형 chip (이름 옆)
+    const catChip = cat ? `<span class="tl-cat">${cat}</span>` : '';
+
+    // 상태 뱃지
     let badge = '';
     if (isInactive) {
-      badge = `<span class="tl-badge-off">🔒 비활성</span>`;
+      badge = `<span class="tl-badge-off">비활성</span>`;
+    } else if (t.holdUntil && Date.now() < new Date(t.holdUntil).getTime()) {
+      const _hd = new Date(t.holdUntil);
+      badge = `<span class="tl-badge-wait" style="background:#FEF3C7;color:#92400E;border-color:#FDE68A" title="순회방문 기간 구역 — ${_hd.getMonth()+1}/${_hd.getDate()} 오전 6시부터 사용 가능(인도자는 미리 열람 가능)">🔒 잠금 ~${_hd.getMonth()+1}/${_hd.getDate()}</span>`;
+    } else if (isCycleMax) {
+      badge = `<span class="tl-badge-wait" title="회차제한(${window._cycleLimit||6}회차) 초과 — 다음 순환까지 사용 대기">🔚 사용대기</span>`;
     } else if (t.pendingCompleteDay) {
       badge = `<span class="tl-badge-ok" title="전도인이 오늘 완료 처리 — 자정에 S-13 기록으로 확정됩니다">✅ 오늘 완료(대기)</span>`;
     } else if (t.completionStatus === 'complete') {
-      badge = `<span class="tl-badge-ok">🔔 완료신청</span>`;
+      badge = `<span class="tl-badge-ok">완료신청</span>`;
     } else if (t.completionStatus === 'incomplete') {
-      badge = `<span class="tl-badge-inc">⏸ 미완료</span>`;
+      badge = `<span class="tl-badge-inc">${pct > 0 ? `미완료 · ${pct}%` : '미완료'}</span>`;
+    } else if (pct > 0) {
+      badge = `<span class="tl-badge-pct">${pct}% 완료</span>`;
     } else if (isOld) {
       badge = `<span class="tl-badge-old">⏰ 오래됨</span>`;
-    } else if (pct > 0) {
-      badge = `<span class="tl-badge-pct">${pct}%</span>`;
     }
-    const metaSeq = cat
-      ? `<span class="cycle-dot cd-${cc}"></span><span>${cycle}회차 · ${cat}</span>`
-      : `<span class="cycle-dot cd-${cc}"></span><span>${cycle}회차</span>`;
+
+    // 담당자 (최대 2명)
+    const pubs = t.assignedPublishers || [];
+    let assigneeHtml = '';
+    if (pubs.length > 0) {
+      const label = pubs.length > 2 ? pubs.slice(0,2).join(', ') + ' 외' : pubs.join(', ');
+      assigneeHtml = `<span class="tl-meta-dot"></span><span class="tl-assignee"><span class="tl-assignee-dot"></span>${label}</span>`;
+    }
+
+    // 그룹 태그 (유형 변경용 — 호버 시 드롭다운 처리는 향후)
     const groups = window._territoryGroups || [];
     const grpChips = groups.map(g => {
       const esc = g.replace(/'/g, '\\\'');
       return `<button class="tl-group-tag${g===cat?' active':''}" onclick="setTerritoryGroup('${t.id}','${esc}',this)">${g}</button>`;
     }).join('');
+
     return `<li class="tl-item ${rowCls}" id="tl-${t.id}">
   <div class="tl-num ${numCls}">${t.no}</div>
   <div class="tl-body">
-    <div class="tl-name${isInactive?' inactive':''}">${t.name}</div>
-    <div class="tl-meta">${metaSeq}<span>${dtStr}</span>${badge}</div>
+    <div class="tl-name-row">
+      <div class="tl-name${(isInactive||isCycleMax)?' inactive':''}">${t.name}</div>${catChip}
+    </div>
+    <div class="tl-meta">
+      <span class="tl-cycle-badge">${cycle}</span>
+      <span class="tl-meta-dot"></span>
+      <span>${dateStr}</span>${assigneeHtml}${badge ? `<span class="tl-meta-dot"></span>${badge}` : ''}
+    </div>
   </div>
-  <div class="tl-groups">${grpChips}</div>
+  <div class="tl-groups" style="display:none">${grpChips}</div>
   <div class="tl-right">
-    <span class="tl-units">${t.totalUnits||'—'}</span>
-    ${['관리자','봉사감독자','구역의종'].includes(window._adminPermission||'') ? `<button class="tl-retrieve-btn" onclick="event.stopPropagation();toggleTerritoryActiveFromCard('${t.id}',false)" title="${isInactive?'비활성 상태 — 탭하여 활성화':'활성 상태 — 탭하여 비활성화'}" style="font-weight:400;background:${isInactive?'#FEE2E2':'#DCFCE7'};color:${isInactive?'#991B1B':'#166534'};border-color:${isInactive?'#FECACA':'#BBF7D0'}">${isInactive?'🔒 비활성':'✅ 활성'}</button>` : ''}
-    ${(t.assignedPublishers?.length > 0) && ['관리자','봉사감독자','구역의종'].includes(window._adminPermission||'') ? `<button class="tl-retrieve-btn" onclick="event.stopPropagation();openForceReturnModal('${t.id}')" title="강제 회수">🔙 회수</button>` : ''}
+    <div class="tl-units-box"><span class="tl-units">${t.totalUnits||'—'}</span><span class="tl-units-lbl">세대</span></div>
+    ${['관리자','봉사감독자','구역의종'].includes(window._adminPermission||'') ? (
+      isInactive
+        ? `<button class="tl-retrieve-btn" onclick="event.stopPropagation();toggleTerritoryActiveFromCard('${t.id}',false)" title="비활성 상태 — 탭하여 활성화" style="font-weight:400;background:#FEE2E2;color:#991B1B;border-color:#FECACA">🔒 비활성</button>`
+        : isCycleMax
+          ? `<button class="tl-retrieve-btn" onclick="event.stopPropagation();cycleWaitInfo('${t.id}')" title="회차제한 도달 — 자동 사용대기(전도인 사용 불가)" style="font-weight:400;background:#FEF3C7;color:#92400E;border-color:#FDE68A">⏳ 사용대기</button>`
+          : `<button class="tl-retrieve-btn" onclick="event.stopPropagation();toggleTerritoryActiveFromCard('${t.id}',false)" title="활성 상태 — 탭하여 비활성화" style="font-weight:400;background:#DCFCE7;color:#166534;border-color:#BBF7D0">✅ 활성</button>`
+    ) : ''}
+    ${(t.assignedPublishers?.length > 0) && ['관리자','봉사감독자','구역의종'].includes(window._adminPermission||'') ? `<button class="tl-retrieve-btn" onclick="event.stopPropagation();openForceReturnModal('${t.id}')" title="강제 회수">회수</button>` : ''}
     <button class="tl-dot-btn" onclick="openTerritoryCard('${t.id}')">⋮</button>
   </div>
 </li>`;
@@ -4442,8 +4604,8 @@ window.renderTerritoryTable = function() {
     if (cat !== '전체' && t.category !== cat) return false;
     if (cmplt==='complete'   && t.completionStatus!=='complete')   return false;
     if (cmplt==='incomplete' && t.completionStatus!=='incomplete') return false;
-    if (statusF==='active'   && t.active===false)  return false;
-    if (statusF==='inactive' && t.active!==false)  return false;
+    if (statusF==='active'   && (t.active===false || _isOverCycleLimit(t)))  return false; // 사용대기(회차제한 도달)도 비활성 취급
+    if (statusF==='inactive' && !(t.active===false || _isOverCycleLimit(t))) return false;
     if (statusF==='진행중'   && t.status!=='진행중') return false;
     if (statusF==='완료') { const _ms = _terrLastDoneMs(t); if (!_ms || _ms < _recentDoneCutoff) return false; } // 최근 3개월 이내 완료
     if (statusF==='미배정'   && t.status!=='미배정') return false;
@@ -4619,17 +4781,29 @@ window.openTerritoryCard = function(id) {
   const activeBtn = document.getElementById('tc-active-status');
   if (activeBtn) {
     const isInact = t.active === false;
+    const isWait  = !isInact && _isOverCycleLimit(t);
     const canToggle = ['관리자','봉사감독자','구역의종'].includes(window._adminPermission||'');
-    activeBtn.textContent = isInact
-      ? (canToggle ? '🔒 비활성화됨 (탭하여 활성화)' : '🔒 비활성화됨')
-      : (canToggle ? '✅ 활성화됨 (탭하여 비활성화)' : '✅ 활성화됨');
-    activeBtn.style.background = isInact ? '#FEE2E2' : '#DCFCE7';
-    activeBtn.style.color      = isInact ? '#991B1B' : '#166534';
-    activeBtn.style.borderColor= isInact ? '#FECACA' : '#BBF7D0';
-    activeBtn.disabled = !canToggle;
-    activeBtn.style.cursor  = canToggle ? 'pointer' : 'not-allowed';
-    activeBtn.style.opacity = canToggle ? '1' : '0.75';
-    activeBtn.onclick = canToggle ? function(){ toggleTerritoryActiveFromCard(t.id); } : null;
+    if (isWait) {
+      activeBtn.textContent = '⏳ 사용대기 (회차제한)';
+      activeBtn.style.background = '#FEF3C7';
+      activeBtn.style.color = '#92400E';
+      activeBtn.style.borderColor = '#FDE68A';
+      activeBtn.disabled = false;
+      activeBtn.style.cursor = 'pointer';
+      activeBtn.style.opacity = '1';
+      activeBtn.onclick = function(){ cycleWaitInfo(t.id); };
+    } else {
+      activeBtn.textContent = isInact
+        ? (canToggle ? '🔒 비활성화됨 (탭하여 활성화)' : '🔒 비활성화됨')
+        : (canToggle ? '✅ 활성화됨 (탭하여 비활성화)' : '✅ 활성화됨');
+      activeBtn.style.background = isInact ? '#FEE2E2' : '#DCFCE7';
+      activeBtn.style.color      = isInact ? '#991B1B' : '#166534';
+      activeBtn.style.borderColor= isInact ? '#FECACA' : '#BBF7D0';
+      activeBtn.disabled = !canToggle;
+      activeBtn.style.cursor  = canToggle ? 'pointer' : 'not-allowed';
+      activeBtn.style.opacity = canToggle ? '1' : '0.75';
+      activeBtn.onclick = canToggle ? function(){ toggleTerritoryActiveFromCard(t.id); } : null;
+    }
   }
 
   // ── 완료 처리 버튼 ──
@@ -4648,9 +4822,6 @@ window.openTerritoryCard = function(id) {
       ? (e) => { if (e.shiftKey) completeTerritoryFromCard(); }
       : completeTerritoryFromCard;
   }
-
-  // 구역 이미지(애드온) — 설정에서 켰을 때만 동작 (격리 모듈)
-  if (window.TerritoryImage) window.TerritoryImage.onCardOpen(t);
 
   document.getElementById('terr-card-modal').classList.add('open');
 };
@@ -4779,6 +4950,12 @@ window.copyProcessRequestMsg = async function(id) {
     catch (_) { prompt('아래 문구를 복사해 보내세요:', msg); }
     ta.remove();
   }
+};
+
+// 회차제한 도달(사용대기) 안내 — 사용대기 카드는 active:false가 아니라 자동 차단 상태
+window.cycleWaitInfo = function(id) {
+  const t = (window._territories||[]).find(x=>x.id===id); if(!t) return;
+  alert(`${t.no}번 「${t.name}」은(는) ${t.cycle||1}회차로 회차제한(${window._cycleLimit||6}회차)에 도달한 '사용대기' 상태입니다.\n전도인은 사용할 수 없습니다(자동 차단).\n\n해제하려면: 전체 회차 리셋, 또는 설정에서 제한 회차를 올리세요.`);
 };
 
 // 활성/비활성 직접 토글 (봉사감독자·관리자·구역의종) — reopen=false면 목록에서 호출(팝업 재오픈 안 함)
@@ -5821,7 +5998,7 @@ const VISIT_CODE_META = {
   revisit:  { label:'재방문',          icon:'⏰', color:'#1D4ED8', bg:'#DBEAFE' },
   refuse:   { label:'(방문)거절',       icon:'✕',  color:'#991B1B', bg:'#FEE2E2' },
   vacant:   { label:'공실',            icon:'□',  color:'#475569', bg:'#F8FAFC' },
-  escort:   { label:'형제동반필수',        icon:'⚠',  color:'#92400E', bg:'#FEF3C7' },
+  escort:   { label:'형제동반필수',  icon:'⚠',  color:'#92400E', bg:'#FEF3C7' },
   jwmember: { label:'형제/자매댁',     icon:'🏠', color:'#5B21B6', bg:'#EDE9FE' },
   interest: { label:'관심자/성서연구', icon:'📖', color:'#0F766E', bg:'#F0FDFA' },
 };
@@ -6476,6 +6653,75 @@ window.migrateMemoToDivider = async function(id) {
       if (unitTab) switchEditTab('units', unitTab);
     }, 120);
   } catch(e) { alert('이관 오류: ' + e.message); }
+};
+
+// ── 편지봉사 후보(장기부재 세대) 분석 — 운영본 전용 (1단계: 탐지 + 검토목록) ──
+// 기준 개월 동안: 만남(응답/거절) 0 + 부재(absent) 3회 이상 반복된 세대 → 후보
+window._letterCandidates = [];
+window.analyzeLetterCandidates = function() {
+  const terrs = window._territories || [];
+  if (!terrs.length) { alert('구역 데이터가 없습니다. 구역관리 탭을 먼저 열어주세요.'); return; }
+  const months = Math.max(1, parseInt(document.getElementById('s-letter-months')?.value) || 24);
+  const cutoff = Date.now() - months * 30 * 24 * 3600 * 1000;
+  const MET = new Set(['resp', 'refuse']);   // 만남 = 응답 또는 거절
+  const rows = [];
+  for (const t of terrs) {
+    const units = t.units || [];
+    units.forEach((u, i) => {
+      if (!((u.road||'').trim() || (u.jibun||'').trim() || (u.unit||'').trim())) return;
+      // 세대별 방문 기록: 현재 visitMap + 과거 cycleHistory 스냅샷
+      const recs = [];
+      const cur = (t.visitMap || {})[i]; if (cur) recs.push({ code: cur.code, at: cur.at || '' });
+      (t.cycleHistory || []).forEach(h => { const r = (h.unitVisits || {})[i]; if (r) recs.push({ code: r.code, at: r.at || h.completedAt || '' }); });
+      let met = 0, absent = 0, lastAbsent = '';
+      recs.forEach(r => {
+        const ds = r.at || '';
+        const ms = ds ? Date.parse(ds) : NaN;
+        if (isNaN(ms) || ms < cutoff) return;          // 기간 밖/날짜없음 제외
+        if (MET.has(r.code)) met++;
+        else if (r.code === 'absent') { absent++; if (ds > lastAbsent) lastAbsent = ds; }
+      });
+      if (met === 0 && absent >= 3) {
+        rows.push({
+          no: t.no, name: t.name || '',
+          addr: [u.road, u.jibun, u.building, u.unit].map(x => (x||'').trim()).filter(Boolean).join(' '),
+          absent, lastAbsent: lastAbsent ? lastAbsent.slice(0, 10) : ''
+        });
+      }
+    });
+  }
+  rows.sort((a, b) => (parseInt(a.no)||0) - (parseInt(b.no)||0));
+  window._letterCandidates = rows;
+  const cntEl = document.getElementById('lc-count');
+  if (cntEl) cntEl.textContent = `${months}개월 기준 · ${rows.length}건`;
+  const body = document.getElementById('lc-body');
+  if (!rows.length) {
+    body.innerHTML = '<div style="padding:24px;text-align:center;color:#94A3B8">조건에 맞는 장기부재 세대가 없습니다.<br><span style="font-size:12px">(세대별 방문결과가 더 쌓이면 후보가 나타납니다)</span></div>';
+  } else {
+    body.innerHTML = '<table style="width:100%;border-collapse:collapse">'
+      + '<thead><tr style="position:sticky;top:0;background:#F8FAFC">'
+      + '<th style="padding:7px 8px;text-align:left;border-bottom:1px solid #E2E8F0">구역</th>'
+      + '<th style="padding:7px 8px;text-align:left;border-bottom:1px solid #E2E8F0">주소</th>'
+      + '<th style="padding:7px 8px;text-align:center;border-bottom:1px solid #E2E8F0">부재</th>'
+      + '<th style="padding:7px 8px;text-align:center;border-bottom:1px solid #E2E8F0;white-space:nowrap">마지막 부재일</th>'
+      + '</tr></thead><tbody>'
+      + rows.map(r => `<tr><td style="padding:6px 8px;border-bottom:1px solid #F1F5F9;white-space:nowrap">${r.no} ${_escH(r.name)}</td><td style="padding:6px 8px;border-bottom:1px solid #F1F5F9">${_escH(r.addr)}</td><td style="padding:6px 8px;border-bottom:1px solid #F1F5F9;text-align:center">${r.absent}</td><td style="padding:6px 8px;border-bottom:1px solid #F1F5F9;text-align:center;white-space:nowrap">${r.lastAbsent||'—'}</td></tr>`).join('')
+      + '</tbody></table>';
+  }
+  document.getElementById('letter-candidates-modal').classList.add('open');
+};
+
+window.downloadLetterCandidates = function() {
+  const rows = window._letterCandidates || [];
+  if (!rows.length) { alert('내보낼 후보가 없습니다.'); return; }
+  if (typeof XLSX === 'undefined') { alert('엑셀 모듈 로딩 중입니다.'); return; }
+  const aoa = [['구역번호', '구역이름', '주소', '부재횟수', '마지막부재일']];
+  rows.forEach(r => aoa.push([r.no, r.name, r.addr, r.absent, r.lastAbsent]));
+  const ws = XLSX.utils.aoa_to_sheet(aoa);
+  ws['!cols'] = [{wch:8},{wch:20},{wch:42},{wch:8},{wch:14}];
+  const wb = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(wb, ws, '편지봉사후보');
+  XLSX.writeFile(wb, '편지봉사_후보목록.xlsx');
 };
 
 // ── 입력 양식(빈 템플릿) 다운로드 — 각 칸 작성법 + 예시 포함 ──
