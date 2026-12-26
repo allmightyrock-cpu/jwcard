@@ -1,11 +1,10 @@
 // ══ 구역지도 ══
-window.__JWCARD_BUILD = '3.20'; // 이 파일(지도 로직) 빌드 버전 — 관리자 화면 하단에 표시(수정 적용 확인용)
+window.__JWCARD_BUILD = '3.21'; // 이 파일(지도 로직) 빌드 버전 — 관리자 화면 하단에 표시(수정 적용 확인용)
 var _adminMap = null;
 var _adminMapReady = false;
 var _adminMarkers = []; // [{marker, cycle}]
 var _adminInfoWindow = null;
 var _activeCycleFilter = null; // null=전체, 숫자=해당 회차만
-var _lastLegendSig = null;     // 범례 마지막 렌더 서명(깜빡임 방지: 동일하면 재렌더 생략)
 
 // ── 회차별 색상 팔레트 (8색 순환, 색상환 균등 배치) ─────────────────────────
 var _CYCLE_PALETTE = [
@@ -197,14 +196,16 @@ function _updateCycleLegend(territories) {
     // 범례를 지우지 않는다 → 깜빡임 방지. 진짜로 데이터가 없을 때만 숨긴다.
     if ((window._territories || []).length) return;
     el.style.display = 'none';
-    _lastLegendSig = null;
+    el.removeAttribute('data-legend-sig');
     return;
   }
 
   var allActive = (_activeCycleFilter === null);
-  // 이미 같은 내용(회차 구성·활성 필터)이 떠 있으면 다시 그리지 않는다(innerHTML 교체 깜빡임 제거)
+  // 이미 '이 요소에' 같은 서명으로 칩이 그려져 있으면 다시 그리지 않는다(깜빡임 제거).
+  // 주의: #map-cycle-legend 는 HTML에 display:flex 인라인이 박혀 있어 el.style.display 로는
+  // '그려짐'을 판별할 수 없다 → 요소 자신의 data 속성 + 실제 칩 존재로 판별한다.
   var _sig = cycles.join(',') + '|' + String(_activeCycleFilter);
-  if (el.style.display === 'flex' && _sig === _lastLegendSig) return;
+  if (el.getAttribute('data-legend-sig') === _sig && el.querySelector('[data-cycle]')) return;
 
   // 전체 버튼
   var allBtn = '<span id="map-cycle-all-btn" onclick="_setCycleFilter(null)" '
@@ -236,7 +237,7 @@ function _updateCycleLegend(territories) {
     + '<span style="color:#D1D5DB;margin:0 1px;align-self:stretch;display:flex;align-items:center">|</span>'
     + chips;
   el.style.display = 'flex';
-  _lastLegendSig = _sig;
+  el.setAttribute('data-legend-sig', _sig);
 }
 
 // ── 회차 필터 적용 (마커 show/hide) ─────────────────────────────────────────
@@ -281,12 +282,13 @@ function plotTerritoryMarkers() {
     }
   });
 
-  // 좌표 없는 구역 → 지오코딩 후 개별 배치
-  if (noCoords.length) _geocodeSequential(noCoords, 0);
-
-  // 범례 갱신 + 현재 필터 유지 적용
+  // 범례 갱신 + 현재 필터 유지 적용 — 지오코딩보다 먼저 호출해, 지오코딩이 실패해도
+  // 범례는 항상 그려지도록 한다.
   _updateCycleLegend(territories);
   _applyCycleFilter();
+
+  // 좌표 없는 구역 → 지오코딩 후 개별 배치 (실패해도 범례·마커에 영향 없도록 격리)
+  if (noCoords.length) { try { _geocodeSequential(noCoords, 0); } catch (e) { console.warn('지오코딩 생략:', e); } }
 }
 
 // ── 지도 초기화 ───────────────────────────────────────────────────────────────
